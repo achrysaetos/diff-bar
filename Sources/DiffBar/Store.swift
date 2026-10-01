@@ -23,6 +23,7 @@ final class Store {
     }
     var reposNeedingAttention: [Repo] { repos.filter(\.needsAttention) }
     var changedRepoCount: Int { reposByURL.values.count { !$0.files.isEmpty } }
+    var changedFileCount: Int { reposByURL.values.reduce(0) { $0 + $1.files.count } }
     var failedCount: Int {
         reposByURL.values.count { if case .failed = $0.status { true } else { false } }
     }

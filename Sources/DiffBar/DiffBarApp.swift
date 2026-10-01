@@ -43,27 +43,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 : store.failedCount > 0 ? "exclamationmark.triangle"
                 : count == 0 ? "checkmark.circle" : "arrow.triangle.branch"
             let image = NSImage(systemSymbolName: symbol, accessibilityDescription: "DiffBar")!
-            statusItem.button?.image = count > 0 ? Self.subscripted(image, count) : image
+            statusItem.button?.image = count > 0 ? Self.badged(image, repos: count, files: store.changedFileCount) : image
         } onChange: {
             Task { @MainActor [weak self] in self?.renderStatusItem() }
         }
     }
 
-    /// Draws the count into the icon itself: a button title always sits about 4pt away from its image.
-    private static func subscripted(_ symbol: NSImage, _ count: Int) -> NSImage {
-        let text = NSAttributedString(string: "\(count)", attributes: [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium),
+    /// Stacks the repo count over the file count beside the icon, each taking half the bar's height.
+    /// Drawn into the image itself because a button title always sits about 4pt away from its image.
+    private static func badged(_ symbol: NSImage, repos: Int, files: Int) -> NSImage {
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .medium),
             .foregroundColor: NSColor.black,
-        ])
+        ]
+        let top = NSAttributedString(string: "\(repos)", attributes: attributes)
+        let bottom = NSAttributedString(string: "\(files)", attributes: attributes)
         let gap: CGFloat = 1
-        let size = NSSize(width: symbol.size.width + gap + text.size().width, height: symbol.size.height)
-        let image = NSImage(size: size, flipped: false) { _ in
-            symbol.draw(in: NSRect(origin: .zero, size: symbol.size))
-            text.draw(at: NSPoint(x: symbol.size.width + gap, y: -2))
+        let height = max(symbol.size.height, NSStatusBar.system.thickness - 2)
+        let width = symbol.size.width + gap + max(top.size().width, bottom.size().width)
+        let image = NSImage(size: NSSize(width: width, height: height), flipped: false) { _ in
+            symbol.draw(in: NSRect(x: 0, y: (height - symbol.size.height) / 2, width: symbol.size.width, height: symbol.size.height))
+            let x = symbol.size.width + gap
+            top.draw(at: NSPoint(x: x, y: height / 2 + (height / 2 - top.size().height) / 2))
+            bottom.draw(at: NSPoint(x: x, y: (height / 2 - bottom.size().height) / 2))
             return true
         }
         image.isTemplate = true
-        image.accessibilityDescription = "DiffBar, \(count) repos changed"
+        image.accessibilityDescription = "DiffBar, \(repos) repos and \(files) files changed"
         return image
     }
 
