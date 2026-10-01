@@ -120,7 +120,7 @@ struct PanelView: View {
                 ContentUnavailableView(
                     store.lastScan == nil ? "Scanning…" : "All clean",
                     systemImage: store.lastScan == nil ? "magnifyingglass" : "checkmark.circle",
-                    description: Text("\(store.repos.count) repos in ~/Documents")
+                    description: Text("\(store.repoCount) repos in ~/Documents")
                 )
                 .frame(height: 180)
             } else {
@@ -155,9 +155,12 @@ struct RepoSection: View {
                     Text(repo.name).fontWeight(.semibold)
                     switch repo.status {
                     case .ok(let branch, let files):
-                        Text(branch).font(.caption).foregroundStyle(.secondary)
+                        Text(branch.name).font(.caption).foregroundStyle(.secondary)
+                        SyncLabel(branch: branch)
                         Spacer()
-                        Text("\(files.count)").font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                        if !files.isEmpty {
+                            Text("\(files.count)").font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                        }
                     case .failed:
                         Spacer()
                         Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
@@ -219,6 +222,9 @@ struct FileRow: View {
                     .lineLimit(1)
                     .truncationMode(.head)
                 Spacer(minLength: 0)
+                if let lines = file.lines {
+                    LineDeltaLabel(lines: lines)
+                }
             }
             .padding(.leading, 6)
         }
@@ -232,6 +238,52 @@ struct FileRow: View {
                 NSPasteboard.general.setString(url.path, forType: .string)
             }
         }
+    }
+}
+
+/// Unpushed (↑) and unpulled (↓) commits, or a cloud-slash count when the repo has no remote to push to.
+struct SyncLabel: View {
+    let branch: BranchState
+
+    var body: some View {
+        HStack(spacing: 4) {
+            if branch.ahead > 0 {
+                if branch.hasRemote {
+                    Text("↑\(branch.ahead)")
+                } else {
+                    Text("\(Image(systemName: "icloud.slash"))\u{2009}\(branch.ahead)").foregroundStyle(.indigo)
+                }
+            }
+            if branch.behind > 0 { Text("↓\(branch.behind)").foregroundStyle(.blue) }
+        }
+        .font(.caption.weight(.medium))
+        .monospacedDigit()
+        .foregroundStyle(.orange)
+        .help(help)
+    }
+
+    private var help: String {
+        var parts: [String] = []
+        if branch.ahead > 0 {
+            parts.append(!branch.hasRemote ? "\(branch.ahead) commits, and this repo has no remote yet"
+                : branch.hasUpstream ? "\(branch.ahead) commits not pushed"
+                : "\(branch.ahead) commits on no remote (branch has no upstream)")
+        }
+        if branch.behind > 0 { parts.append("\(branch.behind) commits to pull, as of the last fetch") }
+        return parts.joined(separator: "\n")
+    }
+}
+
+struct LineDeltaLabel: View {
+    let lines: LineDelta
+
+    var body: some View {
+        HStack(spacing: 4) {
+            if lines.added > 0 { Text("+\(lines.added)").foregroundStyle(.green) }
+            if lines.removed > 0 { Text("−\(lines.removed)").foregroundStyle(.red) }
+        }
+        .font(.system(.caption, design: .monospaced))
+        .fixedSize()
     }
 }
 
@@ -289,7 +341,7 @@ struct Footer: View {
     var body: some View {
         HStack(spacing: 10) {
             if let lastScan = store.lastScan {
-                Text("\(store.reposNeedingAttention.count) of \(store.repos.count) repos · \(lastScan, style: .relative) ago")
+                Text("\(store.reposNeedingAttention.count) of \(store.repoCount) repos · Updated \(lastScan.formatted(date: .omitted, time: .shortened))")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)

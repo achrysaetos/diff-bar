@@ -18,11 +18,12 @@ final class Store {
     private nonisolated static let maxConcurrentGit = 8
     private static let fallbackInterval: Duration = .seconds(300)
 
-    var repos: [Repo] {
-        reposByURL.values.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    var repoCount: Int { reposByURL.count }
+    /// Most recently worked-on first, so current work sits above forgotten leftovers.
+    var reposNeedingAttention: [Repo] {
+        reposByURL.values.filter(\.needsAttention).sorted { $0.lastActivity > $1.lastActivity }
     }
-    var reposNeedingAttention: [Repo] { repos.filter(\.needsAttention) }
-    var changedRepoCount: Int { reposByURL.values.count { !$0.files.isEmpty } }
+    var changedRepoCount: Int { reposByURL.values.count(where: \.hasWork) }
     var changedFileCount: Int { reposByURL.values.reduce(0) { $0 + $1.files.count } }
     var failedCount: Int {
         reposByURL.values.count { if case .failed = $0.status { true } else { false } }

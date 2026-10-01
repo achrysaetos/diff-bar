@@ -38,17 +38,37 @@ struct ChangedFile: Sendable, Hashable, Identifiable {
     let path: String
     let kind: ChangeKind
     let staged: Bool
+    /// Nil for binary files, untracked folders, and repos without a first commit.
+    var lines: LineDelta?
     var id: String { path }
+}
+
+struct LineDelta: Sendable, Hashable {
+    let added: Int
+    let removed: Int
+}
+
+struct BranchState: Sendable, Hashable {
+    var name: String
+    var hasUpstream = false
+    /// False when the repo has no remote at all; `ahead` then counts every commit.
+    var hasRemote = true
+    /// Commits not on the upstream, or on no remote at all when the branch has no upstream.
+    var ahead = 0
+    /// Counted against the last fetch; DiffBar never fetches.
+    var behind = 0
 }
 
 struct Repo: Sendable, Identifiable {
     enum Status: Sendable {
-        case ok(branch: String, files: [ChangedFile])
+        case ok(branch: BranchState, files: [ChangedFile])
         case failed(reason: String)
     }
 
     let url: URL
     let status: Status
+    /// Newest modification among the changed files and the last commit or checkout.
+    var lastActivity: Date = .distantPast
     var id: URL { url }
     var name: String { url.lastPathComponent }
 
@@ -56,18 +76,23 @@ struct Repo: Sendable, Identifiable {
         if case .ok(_, let files) = status { files } else { [] }
     }
 
+    var hasWork: Bool {
+        guard case .ok(let branch, let files) = status else { return false }
+        return !files.isEmpty || branch.ahead > 0 || branch.behind > 0
+    }
+
     var needsAttention: Bool {
-        if case .failed = status { true } else { !files.isEmpty }
+        if case .failed = status { true } else { hasWork }
     }
 }
 
 /// Parses `git status --porcelain=v1 -z -b`.
 enum Porcelain {
-    static func parse(_ output: String) -> (branch: String, files: [ChangedFile]) {
+    static func parse(_ output: String) -> (branch: BranchState, files: [ChangedFile]) {
         var entries = output.split(separator: "\0", omittingEmptySubsequences: true)[...]
-        var branch = ""
+        var branch = BranchState(name: "")
         if let header = entries.first, header.hasPrefix("## ") {
-            branch = branchName(header.dropFirst(3))
+            branch = branchState(header.dropFirst(3))
             entries = entries.dropFirst()
         }
         var files: [ChangedFile] = []
@@ -75,24 +100,48 @@ enum Porcelain {
             guard entry.count > 3 else { continue }
             let x = entry[entry.startIndex]
             let y = entry[entry.index(after: entry.startIndex)]
-            let kind = ChangeKind(x: x, y: y)
             files.append(ChangedFile(
                 path: String(entry.dropFirst(3)),
-                kind: kind,
+                kind: ChangeKind(x: x, y: y),
                 staged: x != " " && x != "?"
             ))
-            // Renames and copies carry the original path as a separate NUL-terminated entry.
-            if x == "R" || x == "C" { _ = entries.popFirst() }
+            // Renames and copies, staged or in the worktree, carry the original path as a separate entry.
+            if "RC".contains(x) || "RC".contains(y) { _ = entries.popFirst() }
         }
         return (branch, files)
     }
 
-    private static func branchName(_ header: Substring) -> String {
+    /// `main...origin/main [ahead 1, behind 2]`, `main`, `No commits yet on main`, or `HEAD (no branch)`.
+    static func branchState(_ header: Substring) -> BranchState {
+        if header.hasPrefix("HEAD (no branch)") { return BranchState(name: "detached") }
+        var header = header
         for prefix in ["No commits yet on ", "Initial commit on "] where header.hasPrefix(prefix) {
-            return String(header.dropFirst(prefix.count))
+            header = header.dropFirst(prefix.count)
         }
-        if header.hasPrefix("HEAD (no branch)") { return "detached" }
-        return String(header.prefix { $0 != "." && $0 != " " })
+        let names = header.prefix { $0 != " " }
+        let tracking = names.range(of: "...")
+        var state = BranchState(name: String(tracking.map { names[..<$0.lowerBound] } ?? names))
+        state.hasUpstream = tracking != nil && !header.contains("[gone]")
+        if let open = header.firstIndex(of: "["), let close = header.lastIndex(of: "]"), open < close {
+            for part in header[header.index(after: open)..<close].split(separator: ", ") {
+                let words = part.split(separator: " ")
+                guard words.count == 2, let count = Int(words[1]) else { continue }
+                if words[0] == "ahead" { state.ahead = count }
+                if words[0] == "behind" { state.behind = count }
+            }
+        }
+        return state
+    }
+
+    /// Parses `git diff --numstat -z --no-renames`. Binary files report `-` and are left out.
+    static func lineDeltas(_ output: String) -> [String: LineDelta] {
+        var deltas: [String: LineDelta] = [:]
+        for entry in output.split(separator: "\0") {
+            let fields = entry.split(separator: "\t", maxSplits: 2)
+            guard fields.count == 3, let added = Int(fields[0]), let removed = Int(fields[1]) else { continue }
+            deltas[String(fields[2])] = LineDelta(added: added, removed: removed)
+        }
+        return deltas
     }
 }
 
@@ -134,19 +183,58 @@ enum Git {
     static let timeout: Duration = .seconds(10)
 
     static func status(of url: URL) async -> Repo {
-        // --no-optional-locks keeps background scans from racing the user's own git commands for index.lock.
-        let result = await run(
-            URL(filePath: "/usr/bin/git"),
-            ["--no-optional-locks", "-C", url.path, "status", "--porcelain=v1", "-z", "-b"],
-            timeout: timeout
-        )
-        switch result {
+        switch await git(url, ["status", "--porcelain=v1", "-z", "-b"]) {
         case .success(let output):
-            let parsed = Porcelain.parse(output)
-            return Repo(url: url, status: .ok(branch: parsed.branch, files: parsed.files))
+            var (branch, files) = Porcelain.parse(output)
+            if !files.isEmpty {
+                files = await withLineDeltas(files, in: url)
+            }
+            if !branch.hasUpstream, case .success(let remotes) = await git(url, ["remote"]) {
+                branch.hasRemote = !remotes.isEmpty
+                let unpushed = branch.hasRemote ? ["HEAD", "--not", "--remotes"] : ["HEAD"]
+                if case .success(let count) = await git(url, ["rev-list", "--count"] + unpushed) {
+                    branch.ahead = Int(count.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+                }
+            }
+            return Repo(url: url, status: .ok(branch: branch, files: files), lastActivity: lastActivity(of: files, in: url))
         case .failure(let error):
             return Repo(url: url, status: .failed(reason: error.message))
         }
+    }
+
+    /// --no-optional-locks keeps background scans from racing the user's own git commands for index.lock.
+    private static func git(_ repo: URL, _ arguments: [String]) async -> Result<String, RunError> {
+        await run(URL(filePath: "/usr/bin/git"), ["--no-optional-locks", "-C", repo.path] + arguments, timeout: timeout)
+    }
+
+    /// Tracked files come from one `git diff` against HEAD (staged and unstaged together);
+    /// untracked files have no diff, so their lines are counted directly.
+    private static func withLineDeltas(_ files: [ChangedFile], in repo: URL) async -> [ChangedFile] {
+        let tracked = (try? await git(repo, ["diff", "--numstat", "-z", "--no-renames", "HEAD"]).get())
+            .map(Porcelain.lineDeltas) ?? [:]
+        return files.map { file in
+            var file = file
+            file.lines = file.kind == .untracked ? untrackedLines(repo.appending(path: file.path)) : tracked[file.path]
+            return file
+        }
+    }
+
+    private static func untrackedLines(_ url: URL) -> LineDelta? {
+        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+              values.isRegularFile == true, (values.fileSize ?? .max) <= 1_000_000,
+              let data = try? Data(contentsOf: url), !data.contains(0)
+        else { return nil }
+        let newlines = data.count { $0 == UInt8(ascii: "\n") }
+        return LineDelta(added: newlines + (data.last.map { $0 == UInt8(ascii: "\n") ? 0 : 1 } ?? 0), removed: 0)
+    }
+
+    /// `.git/logs/HEAD` is touched by every commit, checkout, and reset, which covers repos whose
+    /// only pending work is unpushed commits.
+    private static func lastActivity(of files: [ChangedFile], in repo: URL) -> Date {
+        let urls = files.filter { $0.kind != .deleted }.map { repo.appending(path: $0.path) }
+            + [repo.appending(path: ".git/logs/HEAD")]
+        return urls.compactMap { try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate }
+            .max() ?? .distantPast
     }
 
     struct RunError: Error {
