@@ -42,14 +42,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let symbol = store.lastScan == nil ? "ellipsis.circle"
                 : store.failedCount > 0 ? "exclamationmark.triangle"
                 : count == 0 ? "checkmark.circle" : "arrow.triangle.branch"
-            statusItem.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "DiffBar")
-            statusItem.button?.attributedTitle = NSAttributedString(
-                string: count > 0 ? "\(count)" : "",
-                attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium), .baselineOffset: -3]
-            )
+            let image = NSImage(systemSymbolName: symbol, accessibilityDescription: "DiffBar")!
+            statusItem.button?.image = count > 0 ? Self.subscripted(image, count) : image
         } onChange: {
             Task { @MainActor [weak self] in self?.renderStatusItem() }
         }
+    }
+
+    /// Draws the count into the icon itself: a button title always sits about 4pt away from its image.
+    private static func subscripted(_ symbol: NSImage, _ count: Int) -> NSImage {
+        let text = NSAttributedString(string: "\(count)", attributes: [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium),
+            .foregroundColor: NSColor.black,
+        ])
+        let gap: CGFloat = 1
+        let size = NSSize(width: symbol.size.width + gap + text.size().width, height: symbol.size.height)
+        let image = NSImage(size: size, flipped: false) { _ in
+            symbol.draw(in: NSRect(origin: .zero, size: symbol.size))
+            text.draw(at: NSPoint(x: symbol.size.width + gap, y: -2))
+            return true
+        }
+        image.isTemplate = true
+        image.accessibilityDescription = "DiffBar, \(count) repos changed"
+        return image
     }
 
     @objc private func statusItemClicked() {
