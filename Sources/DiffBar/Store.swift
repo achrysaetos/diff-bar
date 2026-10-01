@@ -3,38 +3,104 @@ import Observation
 
 @MainActor @Observable
 final class Store {
-    private(set) var repos: [Repo] = []
     private(set) var lastScan: Date?
     private(set) var isScanning = false
+    private var reposByURL: [URL: Repo] = [:]
+
+    // Work requested while a scan is running waits here; requests merge, so a burst of
+    // file events becomes one follow-up pass instead of overlapping scans.
+    private var fullScanPending = false
+    private var pendingRepos: Set<URL> = []
+
+    @ObservationIgnored private var watcher: FolderWatcher?
 
     let root = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Documents")
+    private nonisolated static let maxConcurrentGit = 8
+    private static let fallbackInterval: Duration = .seconds(300)
 
-    var dirtyRepos: [Repo] { repos.filter { !$0.files.isEmpty } }
-    var changedFileCount: Int { repos.reduce(0) { $0 + $1.files.count } }
+    var repos: [Repo] {
+        reposByURL.values.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+    var reposNeedingAttention: [Repo] { repos.filter(\.needsAttention) }
+    var changedFileCount: Int { reposByURL.values.reduce(0) { $0 + $1.files.count } }
+    var failedCount: Int {
+        reposByURL.values.count { if case .failed = $0.status { true } else { false } }
+    }
 
     init() {
+        watcher = FolderWatcher(root: root) { [weak self] paths in self?.filesChanged(paths) }
+        // File events catch nearly everything; the slow full scan picks up newly cloned repos
+        // and anything FSEvents dropped.
         Task {
             while true {
-                await refresh()
-                try? await Task.sleep(for: .seconds(60))
+                requestFullScan()
+                try? await Task.sleep(for: Self.fallbackInterval)
             }
         }
     }
 
-    func refresh() async {
+    func requestFullScan() {
+        fullScanPending = true
+        drain()
+    }
+
+    private func filesChanged(_ paths: [String]) {
+        let known = reposByURL.keys.map { ($0, $0.path + "/") }
+        var touched: Set<URL> = []
+        for path in paths where !RepoFinder.isIgnored(path) {
+            let dir = path.hasSuffix("/") ? path : path + "/"
+            // Longest match wins so edits in a nested clone rescan that clone, not its parent.
+            if let repo = known.filter({ dir.hasPrefix($0.1) }).max(by: { $0.1.count < $1.1.count }) {
+                touched.insert(repo.0)
+            }
+        }
+        guard !touched.isEmpty else { return }
+        pendingRepos.formUnion(touched)
+        drain()
+    }
+
+    private func drain() {
         guard !isScanning else { return }
         isScanning = true
-        defer { isScanning = false }
+        Task {
+            while fullScanPending || !pendingRepos.isEmpty {
+                if fullScanPending {
+                    fullScanPending = false
+                    pendingRepos = []
+                    let root = root
+                    let urls = await Task.detached(priority: .utility) { RepoFinder.find(in: root) }.value
+                    let found = await Self.statuses(of: urls)
+                    reposByURL = Dictionary(found.map { ($0.url, $0) }, uniquingKeysWith: { a, _ in a })
+                } else {
+                    let deleted = pendingRepos.filter {
+                        !FileManager.default.fileExists(atPath: $0.appending(path: ".git").path)
+                    }
+                    for url in deleted { reposByURL[url] = nil }
+                    let urls = Array(pendingRepos.subtracting(deleted))
+                    pendingRepos = []
+                    for repo in await Self.statuses(of: urls) { reposByURL[repo.url] = repo }
+                }
+                lastScan = .now
+            }
+            isScanning = false
+        }
+    }
 
-        let root = root
-        let urls = await Task.detached(priority: .utility) { RepoFinder.find(in: root) }.value
-        let found = await withTaskGroup(of: Repo?.self) { group in
-            for url in urls { group.addTask { await Git.status(of: url) } }
+    private nonisolated static func statuses(of urls: [URL]) async -> [Repo] {
+        await withTaskGroup(of: Repo.self) { group in
+            var remaining = urls[...]
+            for url in remaining.prefix(maxConcurrentGit) {
+                group.addTask { await Git.status(of: url) }
+            }
+            remaining = remaining.dropFirst(maxConcurrentGit)
             var found: [Repo] = []
-            for await repo in group { if let repo { found.append(repo) } }
+            for await repo in group {
+                found.append(repo)
+                if let next = remaining.popFirst() {
+                    group.addTask { await Git.status(of: next) }
+                }
+            }
             return found
         }
-        repos = found.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        lastScan = .now
     }
 }

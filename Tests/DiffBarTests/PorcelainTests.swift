@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import DiffBar
 
@@ -20,4 +21,21 @@ import Testing
     let (branch, files) = Porcelain.parse("## No commits yet on trunk\0UU both.txt\0AA twin.txt\0")
     #expect(branch == "trunk")
     #expect(files.allSatisfy { $0.kind == .conflicted })
+}
+
+@Test func runKillsHungProcessAtTimeout() async {
+    let start = ContinuousClock.now
+    let result = await Git.run(URL(filePath: "/bin/sleep"), ["30"], timeout: .milliseconds(300))
+    guard case .failure(let error) = result else { Issue.record("expected timeout"); return }
+    #expect(error.message.hasPrefix("Timed out"))
+    #expect(ContinuousClock.now - start < .seconds(5))
+}
+
+@Test func nonRepoReportsFailureInsteadOfClean() async throws {
+    let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let repo = await Git.status(of: dir)
+    guard case .failed(let reason) = repo.status else { Issue.record("expected failure"); return }
+    #expect(reason.contains("not a git repository"))
 }

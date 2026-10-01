@@ -12,6 +12,7 @@ struct DiffBarApp: App {
         } label: {
             let count = store.changedFileCount
             Image(systemName: store.lastScan == nil ? "ellipsis.circle"
+                  : store.failedCount > 0 ? "exclamationmark.triangle"
                   : count == 0 ? "checkmark.circle" : "arrow.triangle.branch")
             if count > 0 { Text("\(count)") }
         }
@@ -22,10 +23,11 @@ struct DiffBarApp: App {
 struct PanelView: View {
     let store: Store
     @State private var contentHeight: CGFloat = 0
+    @State private var panelHeight: CGFloat = 0
 
     var body: some View {
         VStack(spacing: 0) {
-            if store.dirtyRepos.isEmpty {
+            if store.reposNeedingAttention.isEmpty {
                 ContentUnavailableView(
                     store.lastScan == nil ? "Scanning…" : "All clean",
                     systemImage: store.lastScan == nil ? "magnifyingglass" : "checkmark.circle",
@@ -35,7 +37,7 @@ struct PanelView: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
-                        ForEach(store.dirtyRepos) { RepoSection(repo: $0) }
+                        ForEach(store.reposNeedingAttention) { RepoSection(repo: $0) }
                     }
                     .padding(12)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
@@ -46,7 +48,27 @@ struct PanelView: View {
             Footer(store: store)
         }
         .frame(width: 400)
-        .task { await store.refresh() }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { panelHeight = $0 }
+        .background(WindowHeightFitter(height: panelHeight))
+        .task { store.requestFullScan() }
+    }
+}
+
+/// MenuBarExtra's window grows with its content but never shrinks, leaving a see-through gap
+/// when the list gets shorter. Resize it ourselves, keeping the top edge pinned under the menu bar.
+struct WindowHeightFitter: NSViewRepresentable {
+    let height: CGFloat
+
+    func makeNSView(context: Context) -> NSView { NSView() }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        guard let window = view.window, height > 0 else { return }
+        let target = window.frameRect(forContentRect: NSRect(x: 0, y: 0, width: 1, height: height)).height
+        var frame = window.frame
+        guard abs(frame.height - target) > 0.5 else { return }
+        frame.origin.y = frame.maxY - target
+        frame.size.height = target
+        window.setFrame(frame, display: true)
     }
 }
 
@@ -62,15 +84,29 @@ struct RepoSection: View {
                 HStack(spacing: 6) {
                     Image(systemName: "folder.fill").foregroundStyle(.secondary)
                     Text(repo.name).fontWeight(.semibold)
-                    Text(repo.branch).font(.caption).foregroundStyle(.secondary)
-                    Spacer()
-                    Text("\(repo.files.count)").font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                    switch repo.status {
+                    case .ok(let branch, let files):
+                        Text(branch).font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        Text("\(files.count)").font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                    case .failed:
+                        Spacer()
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
+                    }
                 }
             }
             .buttonStyle(RowButtonStyle())
             .help(repo.url.path)
             .contextMenu {
                 Button("Reveal in Finder") { NSWorkspace.shared.open(repo.url) }
+            }
+
+            if case .failed(let reason) = repo.status {
+                Text(reason)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .padding(.leading, 30)
             }
 
             ForEach(repo.files.prefix(visibleLimit)) { file in
@@ -185,14 +221,14 @@ struct Footer: View {
     var body: some View {
         HStack(spacing: 10) {
             if let lastScan = store.lastScan {
-                Text("\(store.dirtyRepos.count) of \(store.repos.count) repos · \(lastScan, style: .relative) ago")
+                Text("\(store.reposNeedingAttention.count) of \(store.repos.count) repos · \(lastScan, style: .relative) ago")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
             Spacer()
             Button {
-                Task { await store.refresh() }
+                store.requestFullScan()
             } label: {
                 Image(systemName: "arrow.clockwise")
                     .symbolEffect(.rotate, isActive: store.isScanning)
