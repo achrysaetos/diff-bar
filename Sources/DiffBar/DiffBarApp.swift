@@ -38,7 +38,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Redraws whenever a store property read here changes.
     private func renderStatusItem() {
         withObservationTracking {
-            let count = store.changedFileCount
+            let count = store.changedRepoCount
             let symbol = store.lastScan == nil ? "ellipsis.circle"
                 : store.failedCount > 0 ? "exclamationmark.triangle"
                 : count == 0 ? "checkmark.circle" : "arrow.triangle.branch"

@@ -22,7 +22,7 @@ final class Store {
         reposByURL.values.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
     var reposNeedingAttention: [Repo] { repos.filter(\.needsAttention) }
-    var changedFileCount: Int { reposByURL.values.reduce(0) { $0 + $1.files.count } }
+    var changedRepoCount: Int { reposByURL.values.count { !$0.files.isEmpty } }
     var failedCount: Int {
         reposByURL.values.count { if case .failed = $0.status { true } else { false } }
     }
