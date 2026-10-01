@@ -43,7 +43,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 : store.failedCount > 0 ? "exclamationmark.triangle"
                 : count == 0 ? "checkmark.circle" : "arrow.triangle.branch"
             statusItem.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "DiffBar")
-            statusItem.button?.title = count > 0 ? "\(count)" : ""
+            statusItem.button?.attributedTitle = NSAttributedString(
+                string: count > 0 ? "\(count)" : "",
+                attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .medium), .baselineOffset: -3]
+            )
         } onChange: {
             Task { @MainActor [weak self] in self?.renderStatusItem() }
         }
