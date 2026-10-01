@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Builds DiffBar.app into ./build. Move it to /Applications to keep it.
+# Builds DiffBar.app into ./build, installs it to /Applications, and relaunches it.
 set -euo pipefail
 cd "${0:A:h}"
 
@@ -27,3 +27,11 @@ cat > "$app/Contents/Info.plist" <<PLIST
 PLIST
 codesign --force --sign - "$app"
 echo "Built $app"
+
+# `open` only reactivates a running copy, so quit it before launching the new build.
+pkill -x DiffBar || true
+while pgrep -x DiffBar >/dev/null; do sleep 0.1; done
+rm -rf /Applications/DiffBar.app
+cp -R "$app" /Applications/
+open /Applications/DiffBar.app
+echo "Installed and launched /Applications/DiffBar.app"
