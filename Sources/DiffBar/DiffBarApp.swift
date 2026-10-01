@@ -3,27 +3,92 @@ import ServiceManagement
 import SwiftUI
 
 @main
-struct DiffBarApp: App {
-    @State private var store = Store()
+enum DiffBarApp {
+    @MainActor
+    static func main() {
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        app.setActivationPolicy(.accessory)
+        // NSApplication holds its delegate weakly, and Swift may release a local after its last use.
+        withExtendedLifetime(delegate) { app.run() }
+    }
+}
 
-    var body: some Scene {
-        MenuBarExtra {
-            PanelView(store: store)
-        } label: {
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    private let store = Store()
+    private let popover = NSPopover()
+    private var statusItem: NSStatusItem!
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let controller = NSHostingController(rootView: PanelView(store: store))
+        controller.sizingOptions = .preferredContentSize
+        popover.contentViewController = controller
+        popover.behavior = .transient
+
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        statusItem.button?.imagePosition = .imageLeading
+        statusItem.button?.target = self
+        statusItem.button?.action = #selector(statusItemClicked)
+        statusItem.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        renderStatusItem()
+    }
+
+    /// Redraws whenever a store property read here changes.
+    private func renderStatusItem() {
+        withObservationTracking {
             let count = store.changedFileCount
-            Image(systemName: store.lastScan == nil ? "ellipsis.circle"
-                  : store.failedCount > 0 ? "exclamationmark.triangle"
-                  : count == 0 ? "checkmark.circle" : "arrow.triangle.branch")
-            if count > 0 { Text("\(count)") }
+            let symbol = store.lastScan == nil ? "ellipsis.circle"
+                : store.failedCount > 0 ? "exclamationmark.triangle"
+                : count == 0 ? "checkmark.circle" : "arrow.triangle.branch"
+            statusItem.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "DiffBar")
+            statusItem.button?.title = count > 0 ? "\(count)" : ""
+        } onChange: {
+            Task { @MainActor [weak self] in self?.renderStatusItem() }
         }
-        .menuBarExtraStyle(.window)
+    }
+
+    @objc private func statusItemClicked() {
+        guard NSApp.currentEvent?.type == .rightMouseUp else { return togglePopover() }
+        popover.performClose(nil)
+        statusItem.menu = menu()
+        statusItem.button?.performClick(nil)
+        statusItem.menu = nil
+    }
+
+    private func togglePopover() {
+        guard let button = statusItem.button else { return }
+        if popover.isShown {
+            popover.performClose(nil)
+        } else {
+            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+            popover.contentViewController?.view.window?.makeKey()
+        }
+    }
+
+    private func menu() -> NSMenu {
+        let menu = NSMenu()
+        menu.addItem(withTitle: "Refresh", action: #selector(refresh), keyEquivalent: "").target = self
+        let login = menu.addItem(withTitle: "Launch at Login", action: #selector(toggleLogin), keyEquivalent: "")
+        login.target = self
+        login.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Quit DiffBar", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        return menu
+    }
+
+    @objc private func refresh() { store.requestFullScan() }
+
+    @objc private func toggleLogin() {
+        let service = SMAppService.mainApp
+        try? service.status == .enabled ? service.unregister() : service.register()
     }
 }
 
 struct PanelView: View {
     let store: Store
     @State private var contentHeight: CGFloat = 0
-    @State private var panelHeight: CGFloat = 0
 
     var body: some View {
         VStack(spacing: 0) {
@@ -48,27 +113,7 @@ struct PanelView: View {
             Footer(store: store)
         }
         .frame(width: 400)
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { panelHeight = $0 }
-        .background(WindowHeightFitter(height: panelHeight))
         .task { store.requestFullScan() }
-    }
-}
-
-/// MenuBarExtra's window grows with its content but never shrinks, leaving a see-through gap
-/// when the list gets shorter. Resize it ourselves, keeping the top edge pinned under the menu bar.
-struct WindowHeightFitter: NSViewRepresentable {
-    let height: CGFloat
-
-    func makeNSView(context: Context) -> NSView { NSView() }
-
-    func updateNSView(_ view: NSView, context: Context) {
-        guard let window = view.window, height > 0 else { return }
-        let target = window.frameRect(forContentRect: NSRect(x: 0, y: 0, width: 1, height: height)).height
-        var frame = window.frame
-        guard abs(frame.height - target) > 0.5 else { return }
-        frame.origin.y = frame.maxY - target
-        frame.size.height = target
-        window.setFrame(frame, display: true)
     }
 }
 
@@ -216,7 +261,6 @@ struct RowButtonStyle: ButtonStyle {
 
 struct Footer: View {
     let store: Store
-    @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
 
     var body: some View {
         HStack(spacing: 10) {
@@ -236,25 +280,8 @@ struct Footer: View {
             .buttonStyle(.borderless)
             .keyboardShortcut("r")
             .help("Refresh")
-            Menu {
-                Toggle("Launch at Login", isOn: $launchAtLogin)
-                Divider()
-                Button("Quit DiffBar") { NSApp.terminate(nil) }.keyboardShortcut("q")
-            } label: {
-                Image(systemName: "gearshape")
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .onChange(of: launchAtLogin) { _, enabled in
-            do {
-                if enabled { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
-            } catch {
-                launchAtLogin = SMAppService.mainApp.status == .enabled
-            }
-        }
     }
 }
