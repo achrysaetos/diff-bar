@@ -136,11 +136,14 @@ struct PanelView: View {
                 )
                 .frame(height: 180)
             } else {
+                let repos = store.reposNeedingAttention
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        ForEach(store.reposNeedingAttention) { RepoSection(repo: $0, store: store) }
+                    VStack(spacing: 0) {
+                        ForEach(repos) { repo in
+                            RepoSection(repo: repo, store: store)
+                            if repo.id != repos.last?.id { Divider() }
+                        }
                     }
-                    .padding(12)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
                 }
                 .frame(height: min(contentHeight, 520))
@@ -182,16 +185,26 @@ struct RepoSection: View {
                     .padding(.leading, 30)
             }
 
-            ForEach(repo.files.prefix(visibleLimit)) { file in
-                FileRow(file: file, repoURL: repo.url)
-            }
-            if repo.files.count > visibleLimit {
-                Text("+\(repo.files.count - visibleLimit) more")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.leading, 30)
+            if !repo.files.isEmpty {
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(repo.files.prefix(visibleLimit)) { file in
+                        FileRow(file: file, repoURL: repo.url)
+                    }
+                    if repo.files.count > visibleLimit {
+                        Text("+\(repo.files.count - visibleLimit) more")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .padding(.leading, 30)
+                            .padding(.vertical, 3)
+                    }
+                }
+                .padding(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.quinary, in: RoundedRectangle(cornerRadius: 8))
             }
         }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 6)
     }
 
     private var header: some View {
@@ -203,9 +216,15 @@ struct RepoSection: View {
                 Text(repo.name).fontWeight(.semibold)
                 switch repo.status {
                 case .ok(let branch, let files):
-                    Text(branch.name).font(.caption).foregroundStyle(.secondary)
+                    Text(branch.name)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 5))
+                    Spacer(minLength: 4)
                     SyncLabel(branch: branch)
-                    Spacer()
                     if !files.isEmpty {
                         Text("\(files.count)").font(.caption).monospacedDigit().foregroundStyle(.secondary)
                     }
@@ -268,7 +287,6 @@ struct FileRow: View {
                     LineDeltaLabel(lines: lines)
                 }
             }
-            .padding(.leading, 6)
         }
         .buttonStyle(RowButtonStyle())
         .disabled(file.kind == .deleted)
