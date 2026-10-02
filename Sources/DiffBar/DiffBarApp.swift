@@ -16,16 +16,18 @@ enum DiffBarApp {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let store = Store()
     private let popover = NSPopover()
     private var statusItem: NSStatusItem!
+    private var outsideClickMonitor: Any?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let controller = NSHostingController(rootView: PanelView(store: store))
         controller.sizingOptions = .preferredContentSize
         popover.contentViewController = controller
         popover.behavior = .transient
+        popover.delegate = self
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.button?.imagePosition = .imageLeading
@@ -88,7 +90,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
             popover.contentViewController?.view.window?.makeKey()
+            // .transient alone stops working after a context menu inside the panel: the menu takes key
+            // focus and AppKit never hands it back to the panel of an app that isn't active.
+            outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+                MainActor.assumeIsolated { self?.popover.performClose(nil) }
+            }
         }
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        outsideClickMonitor.map(NSEvent.removeMonitor)
+        outsideClickMonitor = nil
     }
 
     private func menu() -> NSMenu {
