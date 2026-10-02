@@ -94,6 +94,8 @@ struct Repo: Sendable, Identifiable {
         return !files.isEmpty && !branch.isDetached && !files.contains { $0.kind == .conflicted }
     }
 
+    var canRevert: Bool { !files.isEmpty }
+
     var canPush: Bool {
         guard case .ok(let branch, _) = status else { return false }
         return branch.hasRemote && !branch.isDetached
@@ -220,6 +222,13 @@ enum Git {
     static func commitAll(_ repo: URL, message: String) async -> Result<String, RunError> {
         if case .failure(let error) = await git(repo, ["add", "--all"]) { return .failure(error) }
         return await git(repo, ["commit", "--quiet", "--message", message], timeout: .seconds(60))
+    }
+
+    /// Discards every change for good: tracked files go back to HEAD and untracked files are deleted.
+    /// Ignored files and nested repos are left alone.
+    static func revertAll(_ repo: URL) async -> Result<String, RunError> {
+        if case .failure(let error) = await git(repo, ["reset", "--hard", "--quiet"]) { return .failure(error) }
+        return await git(repo, ["clean", "-d", "--force", "--quiet"])
     }
 
     /// `Update a.swift, b.swift and 3 more files`

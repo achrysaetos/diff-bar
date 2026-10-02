@@ -173,3 +173,21 @@ import Testing
     #expect(!repo(detached, []).canPush)
     #expect(!repo(BranchState(name: "main", hasRemote: false), []).canPush)
 }
+
+@Test func revertDiscardsChangesButKeepsIgnoredFiles() async throws {
+    let work = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: work) }
+    func sh(_ script: String) async throws -> String {
+        try await Git.run(URL(filePath: "/bin/sh"), ["-c", "set -e; cd '\(work.path)'; " + script], timeout: .seconds(10)).get()
+    }
+    try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+    _ = try await sh("""
+        git init -q -b main && git config user.email t@t && git config user.name t
+        echo a > tracked.txt && echo '*.log' > .gitignore && git add . && git commit -qm 1
+        echo b >> tracked.txt && mkdir newdir && echo new > newdir/untracked.txt
+        echo staged > staged.txt && git add staged.txt && echo keep > debug.log
+        """)
+    _ = try await Git.revertAll(work).get()
+    #expect(await Git.status(of: work).files.isEmpty)
+    #expect(try await sh("cat tracked.txt; ls") == "a\ndebug.log\ntracked.txt\n")
+}

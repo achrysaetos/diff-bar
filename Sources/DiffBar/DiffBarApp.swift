@@ -213,6 +213,10 @@ struct RepoSection: View {
                 } else if files.isEmpty, repo.canPush, branch.ahead > 0 {
                     Button("Push") { store.perform(.push, on: repo) }
                 }
+                if repo.canRevert {
+                    Divider()
+                    Button("Revert Changes") { store.perform(.revert, on: repo) }
+                }
                 Divider()
             }
             Button("Reveal in Finder") { NSWorkspace.shared.open(repo.url) }

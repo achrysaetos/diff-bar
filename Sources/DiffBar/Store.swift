@@ -2,7 +2,7 @@ import Foundation
 import Observation
 
 enum RepoAction {
-    case commit, commitAndPush, push
+    case commit, commitAndPush, push, revert
 }
 
 @MainActor @Observable
@@ -51,16 +51,22 @@ final class Store {
 
     func perform(_ action: RepoAction, on repo: Repo) {
         guard case .ok(let branch, let files) = repo.status, !busy.contains(repo.url),
-              action == .push || repo.canCommit, action == .commit || repo.canPush
+              action == .revert ? repo.canRevert
+                : (action == .push || repo.canCommit) && (action == .commit || repo.canPush)
         else { return }
         busy.insert(repo.url)
         actionErrors[repo.url] = nil
         Task {
             var failure: Git.RunError?
-            if action != .push, case .failure(let error) = await Git.commitAll(repo.url, message: Git.commitMessage(for: files)) {
+            if action == .revert, case .failure(let error) = await Git.revertAll(repo.url) {
                 failure = error
             }
-            if action != .commit, failure == nil, case .failure(let error) = await Git.push(repo.url, branch: branch) {
+            if action == .commit || action == .commitAndPush,
+               case .failure(let error) = await Git.commitAll(repo.url, message: Git.commitMessage(for: files)) {
+                failure = error
+            }
+            if action == .push || action == .commitAndPush, failure == nil,
+               case .failure(let error) = await Git.push(repo.url, branch: branch) {
                 failure = error
             }
             actionErrors[repo.url] = failure?.message
