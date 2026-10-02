@@ -1,6 +1,10 @@
 import Foundation
 import Observation
 
+enum RepoAction {
+    case commit, commitAndPush, push
+}
+
 @MainActor @Observable
 final class Store {
     private(set) var lastScan: Date?
@@ -11,6 +15,10 @@ final class Store {
     // file events becomes one follow-up pass instead of overlapping scans.
     private var fullScanPending = false
     private var pendingRepos: Set<URL> = []
+
+    private(set) var busy: Set<URL> = []
+    /// Cleared by the next action, or once the repo has nothing left to commit or push.
+    private(set) var actionErrors: [URL: String] = [:]
 
     @ObservationIgnored private var watcher: FolderWatcher?
 
@@ -38,6 +46,27 @@ final class Store {
                 requestFullScan()
                 try? await Task.sleep(for: Self.fallbackInterval)
             }
+        }
+    }
+
+    func perform(_ action: RepoAction, on repo: Repo) {
+        guard case .ok(let branch, let files) = repo.status, !busy.contains(repo.url),
+              action == .push || repo.canCommit, action == .commit || repo.canPush
+        else { return }
+        busy.insert(repo.url)
+        actionErrors[repo.url] = nil
+        Task {
+            var failure: Git.RunError?
+            if action != .push, case .failure(let error) = await Git.commitAll(repo.url, message: Git.commitMessage(for: files)) {
+                failure = error
+            }
+            if action != .commit, failure == nil, case .failure(let error) = await Git.push(repo.url, branch: branch) {
+                failure = error
+            }
+            actionErrors[repo.url] = failure?.message
+            busy.remove(repo.url)
+            pendingRepos.insert(repo.url)
+            drain()
         }
     }
 
@@ -82,6 +111,7 @@ final class Store {
                     pendingRepos = []
                     for repo in await Self.statuses(of: urls) { reposByURL[repo.url] = repo }
                 }
+                actionErrors = actionErrors.filter { reposByURL[$0.key]?.hasWork == true }
                 lastScan = .now
             }
             isScanning = false

@@ -57,6 +57,8 @@ struct BranchState: Sendable, Hashable {
     var ahead = 0
     /// Counted against the last fetch; DiffBar never fetches.
     var behind = 0
+    /// Also true mid-rebase, when HEAD is detached until the rebase finishes.
+    var isDetached = false
 }
 
 struct Repo: Sendable, Identifiable {
@@ -83,6 +85,18 @@ struct Repo: Sendable, Identifiable {
 
     var needsAttention: Bool {
         if case .failed = status { true } else { hasWork }
+    }
+
+    /// `git add --all` marks conflicts resolved with their markers still in the files, and a detached
+    /// HEAD usually means a rebase is in progress, so neither state offers a commit.
+    var canCommit: Bool {
+        guard case .ok(let branch, let files) = status else { return false }
+        return !files.isEmpty && !branch.isDetached && !files.contains { $0.kind == .conflicted }
+    }
+
+    var canPush: Bool {
+        guard case .ok(let branch, _) = status else { return false }
+        return branch.hasRemote && !branch.isDetached
     }
 }
 
@@ -113,7 +127,7 @@ enum Porcelain {
 
     /// `main...origin/main [ahead 1, behind 2]`, `main`, `No commits yet on main`, or `HEAD (no branch)`.
     static func branchState(_ header: Substring) -> BranchState {
-        if header.hasPrefix("HEAD (no branch)") { return BranchState(name: "detached") }
+        if header.hasPrefix("HEAD (no branch)") { return BranchState(name: "detached", isDetached: true) }
         var header = header
         for prefix in ["No commits yet on ", "Initial commit on "] where header.hasPrefix(prefix) {
             header = header.dropFirst(prefix.count)
@@ -202,9 +216,45 @@ enum Git {
         }
     }
 
+    /// Stages every change git sees that isn't ignored, untracked files included, then commits.
+    static func commitAll(_ repo: URL, message: String) async -> Result<String, RunError> {
+        if case .failure(let error) = await git(repo, ["add", "--all"]) { return .failure(error) }
+        return await git(repo, ["commit", "--quiet", "--message", message], timeout: .seconds(60))
+    }
+
+    /// `Update a.swift, b.swift and 3 more files`
+    static func commitMessage(for files: [ChangedFile]) -> String {
+        let names = files.map { URL(filePath: $0.path).lastPathComponent }
+        let shown = names.prefix(3).joined(separator: ", ")
+        return names.count > 3 ? "Update \(shown) and \(names.count - 3) more files" : "Update \(shown)"
+    }
+
+    /// A branch without an upstream is published to `origin` (or the only remote) and starts tracking it.
+    /// GIT_TERMINAL_PROMPT=0 makes a missing credential fail fast; the app has no terminal to answer a prompt.
+    static func push(_ repo: URL, branch: BranchState) async -> Result<String, RunError> {
+        var arguments = ["push"]
+        if !branch.hasUpstream {
+            let remotes = (try? await git(repo, ["remote"]).get())?.split(separator: "\n") ?? []
+            guard let remote = remotes.contains("origin") ? "origin" : remotes.first.map(String.init) else {
+                return .failure(RunError(message: "No remote to push to"))
+            }
+            arguments += ["--set-upstream", remote, branch.name]
+        }
+        return await git(repo, arguments, timeout: .seconds(60), environment: ["GIT_TERMINAL_PROMPT": "0"])
+    }
+
+    /// Hooks need Homebrew's tools on PATH, which an app launched from Finder or at login doesn't inherit.
+    private static let hookPath =
+        "/opt/homebrew/bin:/usr/local/bin:" + (ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin")
+
     /// --no-optional-locks keeps background scans from racing the user's own git commands for index.lock.
-    private static func git(_ repo: URL, _ arguments: [String]) async -> Result<String, RunError> {
-        await run(URL(filePath: "/usr/bin/git"), ["--no-optional-locks", "-C", repo.path] + arguments, timeout: timeout)
+    private static func git(
+        _ repo: URL, _ arguments: [String], timeout: Duration = timeout, environment: [String: String] = [:]
+    ) async -> Result<String, RunError> {
+        await run(
+            URL(filePath: "/usr/bin/git"), ["--no-optional-locks", "-C", repo.path] + arguments,
+            timeout: timeout, environment: environment.merging(["PATH": hookPath]) { current, _ in current }
+        )
     }
 
     /// Tracked files come from one `git diff` against HEAD (staged and unstaged together);
@@ -241,18 +291,23 @@ enum Git {
         let message: String
     }
 
-    static func run(_ executable: URL, _ arguments: [String], timeout: Duration) async -> Result<String, RunError> {
+    static func run(
+        _ executable: URL, _ arguments: [String], timeout: Duration, environment: [String: String] = [:]
+    ) async -> Result<String, RunError> {
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
-                continuation.resume(returning: runBlocking(executable, arguments, timeout: timeout))
+                continuation.resume(returning: runBlocking(executable, arguments, timeout: timeout, environment: environment))
             }
         }
     }
 
-    private static func runBlocking(_ executable: URL, _ arguments: [String], timeout: Duration) -> Result<String, RunError> {
+    private static func runBlocking(
+        _ executable: URL, _ arguments: [String], timeout: Duration, environment: [String: String]
+    ) -> Result<String, RunError> {
         let process = Process()
         process.executableURL = executable
         process.arguments = arguments
+        process.environment = ProcessInfo.processInfo.environment.merging(environment) { $1 }
         let stdout = Pipe()
         let stderr = Pipe()
         process.standardOutput = stdout
@@ -272,8 +327,9 @@ enum Git {
             return .failure(RunError(message: "Timed out after \(timeout)"))
         }
         guard process.terminationStatus == 0 else {
-            let message = String(decoding: errorOutput, as: UTF8.self)
-                .split(separator: "\n").first.map(String.init) ?? "git exited with \(process.terminationStatus)"
+            // Push failures put the useful line after a "To <remote>" preamble, so keep everything but hints.
+            let lines = String(decoding: errorOutput, as: UTF8.self).split(separator: "\n").filter { !$0.hasPrefix("hint:") }
+            let message = lines.isEmpty ? "git exited with \(process.terminationStatus)" : lines.joined(separator: "\n")
             return .failure(RunError(message: message))
         }
         return .success(String(decoding: output, as: UTF8.self))

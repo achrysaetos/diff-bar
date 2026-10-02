@@ -126,7 +126,7 @@ struct PanelView: View {
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
-                        ForEach(store.reposNeedingAttention) { RepoSection(repo: $0) }
+                        ForEach(store.reposNeedingAttention) { RepoSection(repo: $0, store: store) }
                     }
                     .padding(12)
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
@@ -143,40 +143,29 @@ struct PanelView: View {
 
 struct RepoSection: View {
     let repo: Repo
+    let store: Store
     private let visibleLimit = 50
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Button {
-                openInCursor([repo.url])
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "folder.fill").foregroundStyle(.secondary)
-                    Text(repo.name).fontWeight(.semibold)
-                    switch repo.status {
-                    case .ok(let branch, let files):
-                        Text(branch.name).font(.caption).foregroundStyle(.secondary)
-                        SyncLabel(branch: branch)
-                        Spacer()
-                        if !files.isEmpty {
-                            Text("\(files.count)").font(.caption).monospacedDigit().foregroundStyle(.secondary)
-                        }
-                    case .failed:
-                        Spacer()
-                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
-                    }
+            HStack(spacing: 2) {
+                header
+                if store.busy.contains(repo.url) {
+                    ProgressView().controlSize(.mini).frame(width: 20)
                 }
-            }
-            .buttonStyle(RowButtonStyle())
-            .help(repo.url.path)
-            .contextMenu {
-                Button("Reveal in Finder") { NSWorkspace.shared.open(repo.url) }
             }
 
             if case .failed(let reason) = repo.status {
                 Text(reason)
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .padding(.leading, 30)
+            }
+            if let error = store.actionErrors[repo.url] {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.red)
                     .textSelection(.enabled)
                     .padding(.leading, 30)
             }
@@ -190,6 +179,43 @@ struct RepoSection: View {
                     .foregroundStyle(.secondary)
                     .padding(.leading, 30)
             }
+        }
+    }
+
+    private var header: some View {
+        Button {
+            openInCursor([repo.url])
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "folder.fill").foregroundStyle(.secondary)
+                Text(repo.name).fontWeight(.semibold)
+                switch repo.status {
+                case .ok(let branch, let files):
+                    Text(branch.name).font(.caption).foregroundStyle(.secondary)
+                    SyncLabel(branch: branch)
+                    Spacer()
+                    if !files.isEmpty {
+                        Text("\(files.count)").font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                    }
+                case .failed:
+                    Spacer()
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
+                }
+            }
+        }
+        .buttonStyle(RowButtonStyle())
+        .help(repo.url.path)
+        .contextMenu {
+            if case .ok(let branch, let files) = repo.status, !store.busy.contains(repo.url) {
+                if repo.canCommit {
+                    Button("Commit") { store.perform(.commit, on: repo) }
+                    if repo.canPush { Button("Commit and Push") { store.perform(.commitAndPush, on: repo) } }
+                } else if files.isEmpty, repo.canPush, branch.ahead > 0 {
+                    Button("Push") { store.perform(.push, on: repo) }
+                }
+                Divider()
+            }
+            Button("Reveal in Finder") { NSWorkspace.shared.open(repo.url) }
         }
     }
 }

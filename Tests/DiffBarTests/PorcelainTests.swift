@@ -46,7 +46,7 @@ import Testing
     #expect(Porcelain.branchState("feature") == BranchState(name: "feature"))
     #expect(Porcelain.branchState("feature...origin/feature [gone]") == BranchState(name: "feature"))
     #expect(Porcelain.branchState("No commits yet on main...origin/main") == BranchState(name: "main", hasUpstream: true))
-    #expect(Porcelain.branchState("HEAD (no branch)") == BranchState(name: "detached"))
+    #expect(Porcelain.branchState("HEAD (no branch)") == BranchState(name: "detached", isDetached: true))
 }
 
 @Test func worktreeRenameSkipsOriginalPath() {
@@ -93,4 +93,83 @@ import Testing
     guard case .ok(let noRemote, _) = local.status else { Issue.record("expected ok"); return }
     #expect(noRemote == BranchState(name: "feature", hasRemote: false, ahead: 3))
     #expect(local.needsAttention)
+}
+
+@Test func pushSendsCommitsAndPublishesNewBranches() async throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let work = root.appending(path: "work")
+    func sh(_ script: String) async throws {
+        _ = try await Git.run(URL(filePath: "/bin/sh"), ["-c", "set -e; " + script], timeout: .seconds(10)).get()
+    }
+    func branch() async throws -> BranchState {
+        guard case .ok(let branch, _) = await Git.status(of: work).status else { throw CancellationError() }
+        return branch
+    }
+    try await sh("""
+        mkdir -p '\(work.path)' && cd '\(root.path)' && git init -q --bare remote.git && cd work && git init -q -b main
+        git config user.email t@t && git config user.name t
+        git commit -q --allow-empty -m 1 && git remote add origin ../remote.git && git push -qu origin main
+        git commit -q --allow-empty -m 2
+        """)
+    #expect(try await branch().ahead == 1)
+    _ = try await Git.push(work, branch: branch()).get()
+    #expect(try await branch() == BranchState(name: "main", hasUpstream: true))
+
+    try await sh("cd '\(work.path)' && git checkout -qb feature && git commit -q --allow-empty -m 3")
+    #expect(try await branch() == BranchState(name: "feature", ahead: 1))
+    _ = try await Git.push(work, branch: branch()).get()
+    #expect(try await branch() == BranchState(name: "feature", hasUpstream: true))
+
+    try await sh("""
+        cd '\(root.path)' && git clone -q remote.git other && cd other && git config user.email t@t && git config user.name t
+        git checkout -q feature && git commit -q --allow-empty -m theirs && git push -q
+        cd ../work && git commit -q --allow-empty -m mine && git fetch -q
+        """)
+    guard case .failure(let error) = await Git.push(work, branch: try branch()) else {
+        Issue.record("expected a rejected push"); return
+    }
+    #expect(error.message.contains("[rejected]"))
+}
+
+@Test func commitAllIncludesUntrackedFiles() async throws {
+    let work = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: work) }
+    _ = try await Git.run(URL(filePath: "/bin/sh"), ["-c", """
+        set -e; mkdir -p '\(work.path)' && cd '\(work.path)' && git init -q -b main
+        git config user.email t@t && git config user.name t
+        echo a > tracked.txt && git add . && git commit -qm 1
+        echo b >> tracked.txt && echo new > untracked.txt
+        """], timeout: .seconds(10)).get()
+    guard case .ok(_, let files) = await Git.status(of: work).status else { Issue.record("expected ok"); return }
+    _ = try await Git.commitAll(work, message: Git.commitMessage(for: files)).get()
+
+    guard case .ok(let branch, let after) = await Git.status(of: work).status else { Issue.record("expected ok"); return }
+    #expect(after.isEmpty)
+    #expect(branch == BranchState(name: "main", hasRemote: false, ahead: 2))
+    let log = try await Git.run(URL(filePath: "/usr/bin/git"), ["-C", work.path, "log", "-1", "--format=%s"], timeout: .seconds(5)).get()
+    #expect(log == "Update tracked.txt, untracked.txt\n")
+}
+
+@Test func commitMessageNamesUpToThreeFiles() {
+    let files = ["a/one.swift", "two.md", "three.txt", "four.txt", "five.txt"].map {
+        ChangedFile(path: $0, kind: .modified, staged: false)
+    }
+    #expect(Git.commitMessage(for: Array(files.prefix(1))) == "Update one.swift")
+    #expect(Git.commitMessage(for: files) == "Update one.swift, two.md, three.txt and 2 more files")
+}
+
+@Test func conflictsAndDetachedHeadsCannotCommit() {
+    func repo(_ branch: BranchState, _ kinds: [ChangeKind]) -> Repo {
+        let files = kinds.enumerated().map { ChangedFile(path: "f\($0.offset)", kind: $0.element, staged: false) }
+        return Repo(url: URL(filePath: "/r"), status: .ok(branch: branch, files: files))
+    }
+    let main = BranchState(name: "main", hasUpstream: true)
+    #expect(repo(main, [.modified, .untracked]).canCommit)
+    #expect(!repo(main, [.modified, .conflicted]).canCommit)
+    #expect(!repo(main, []).canCommit)
+    let detached = BranchState(name: "detached", isDetached: true)
+    #expect(!repo(detached, [.modified]).canCommit)
+    #expect(!repo(detached, []).canPush)
+    #expect(!repo(BranchState(name: "main", hasRemote: false), []).canPush)
 }
