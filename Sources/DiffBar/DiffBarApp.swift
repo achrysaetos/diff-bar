@@ -23,9 +23,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var outsideClickMonitor: Any?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        let controller = NSHostingController(rootView: PanelView(store: store))
-        controller.sizingOptions = .preferredContentSize
-        popover.contentViewController = controller
         popover.behavior = .transient
         popover.delegate = self
 
@@ -68,6 +65,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if popover.isShown {
             popover.performClose(nil)
         } else {
+            // Built per opening and dropped on close: a hidden panel that stayed alive re-laid itself out
+            // on every rescan, which cost about 12% CPU while a repo was being edited.
+            let controller = NSHostingController(rootView: PanelView(store: store))
+            controller.sizingOptions = .preferredContentSize
+            popover.contentViewController = controller
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
             popover.contentViewController?.view.window?.makeKey()
             // .transient alone stops working after a context menu inside the panel: the menu takes key
@@ -81,6 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func popoverDidClose(_ notification: Notification) {
         outsideClickMonitor.map(NSEvent.removeMonitor)
         outsideClickMonitor = nil
+        popover.contentViewController = nil
     }
 
     private func menu() -> NSMenu {
