@@ -191,3 +191,19 @@ import Testing
     #expect(await Git.status(of: work).files.isEmpty)
     #expect(try await sh("cat tracked.txt; ls") == "a\ndebug.log\ntracked.txt\n")
 }
+
+@Test func compactLineCounts() {
+    #expect([0, 999, 1000, 1049, 1250, 9_960, 12_345, 1_234_567].map(StatusImage.compact)
+        == ["0", "999", "1k", "1k", "1.3k", "10k", "12.3k", "1.2M"])
+}
+
+@Test func barShowsSizeAndKeepsSidesProportional() {
+    let small = StatusImage.halfLengths(LineDelta(added: 120, removed: 40), half: 18)
+    let large = StatusImage.halfLengths(LineDelta(added: 1200, removed: 310), half: 18)
+    #expect(small.added < large.added)
+    #expect(abs(small.removed / small.added - 40.0 / 120) < 0.001)
+    #expect(abs(large.removed / large.added - 310.0 / 1200) < 0.001)
+    #expect(StatusImage.halfLengths(LineDelta(added: 50_000, removed: 0), half: 18) == (0, 18))
+    #expect(StatusImage.halfLengths(LineDelta(added: 9_000, removed: 1), half: 18).removed == 2)
+    #expect(StatusImage.halfLengths(LineDelta(added: 0, removed: 0), half: 18) == (0, 0))
+}

@@ -48,7 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 return
             }
             statusItem.button?.image = StatusImage.summary(
-                lines: store.lineTotals, repos: count, files: store.changedFileCount, failed: store.failedCount > 0
+                lines: store.lineTotals, repos: count, files: store.changedFileCount
             )
         } onChange: {
             Task { @MainActor [weak self] in self?.renderStatusItem() }
@@ -402,74 +402,98 @@ struct Footer: View {
     }
 }
 
-/// Matches Codex Bar's menu bar style: a fixed 22pt height, solid values over faded labels, and
-/// the same two fill strengths. Two lines instead of three leave room for larger text.
+/// "N repos · N files" over a diverging bar of removed (left) and added (right) lines, with the
+/// counts at either end. Matches Codex Bar's fixed 22pt height and its solid values over faded
+/// labels. Drawn on demand, so label colors follow the menu bar's current appearance.
 @MainActor
 enum StatusImage {
     private static let height: CGFloat = 22
-    private static let ring: CGFloat = 15
-    private static let gap: CGFloat = 4
-    private static let valueFont = NSFont.systemFont(ofSize: 9, weight: .medium)
-    private static let labelFont = NSFont.systemFont(ofSize: 9, weight: .semibold)
+    private static let barWidth: CGFloat = 36
+    private static let numberFont = NSFont.systemFont(ofSize: 9, weight: .semibold)
+    private static let wordFont = NSFont.systemFont(ofSize: 9)
+    private static let lineFont = NSFont.monospacedDigitSystemFont(ofSize: 8, weight: .medium)
+    private static let removedColor = NSColor(srgbRed: 0.80, green: 0.47, blue: 0.38, alpha: 0.85)
+    private static let addedColor = NSColor(srgbRed: 0.58, green: 0.69, blue: 0.45, alpha: 0.85)
 
-    /// A ring split into added and removed lines, beside "N repos" over "N files". Drawn on demand,
-    /// so label colors follow the menu bar's current appearance.
-    static func summary(lines: LineDelta, repos: Int, files: Int, failed: Bool) -> NSImage {
-        let top = plural(repos, "repo")
-        let bottom = plural(files, "file")
-        let width = ceil(ring + gap + max(textWidth(top, valueFont), textWidth(bottom, labelFont)))
+    static func summary(lines: LineDelta, repos: Int, files: Int) -> NSImage {
+        let removed = "−" + compact(lines.removed)
+        let added = "+" + compact(lines.added)
+        let topWidth = summaryLine(repos: repos, files: files).size().width
+        let bottomWidth = textWidth(removed) + 3 + barWidth + 3 + textWidth(added)
+        let width = ceil(max(topWidth, bottomWidth))
         let image = NSImage(size: NSSize(width: width, height: height), flipped: false) { _ in
-            let box = NSRect(x: 0, y: (height - ring) / 2, width: ring, height: ring)
-            if failed {
-                NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: nil)?
-                    .withSymbolConfiguration(.init(paletteColors: [.systemYellow]))?
-                    .draw(in: box)
-            } else {
-                drawRing(in: box.insetBy(dx: 1.5, dy: 1.5), lines: lines)
-            }
-            let label = NSColor.labelColor
-            drawText(top, valueFont, label, ring + gap, 10.5)
-            drawText(bottom, labelFont, label.withAlphaComponent(0.65), ring + gap, 0.5)
+            summaryLine(repos: repos, files: files).draw(at: NSPoint(x: (width - topWidth) / 2, y: 11))
+            var x = (width - bottomWidth) / 2
+            draw(removed, removedColor, at: x)
+            x += textWidth(removed) + 3
+            drawBar(x: x, lines: lines)
+            draw(added, addedColor, at: x + barWidth + 3)
             return true
         }
-        image.accessibilityDescription = "DiffBar, \(top) and \(bottom) changed, "
+        image.accessibilityDescription = "DiffBar, \(plural(repos, "repo")) and \(plural(files, "file")) changed, "
             + "\(lines.added) lines added and \(lines.removed) removed"
         return image
     }
 
-    /// Clockwise from twelve o'clock: the added share at 0.6, then the removed share at 0.15, with a
-    /// gap at each join. With nothing removed (or no line counts) it's one unbroken ring.
-    private static func drawRing(in rect: NSRect, lines: LineDelta) {
-        let center = NSPoint(x: rect.midX, y: rect.midY)
-        let radius = rect.width / 2
-        let lineWidth: CGFloat = 3
-        let total = lines.added + lines.removed
-        let added = total == 0 ? 360 : 360 * CGFloat(lines.added) / CGFloat(total)
-        // Round caps reach past each end, so the gap is a cap's width plus the visible space between.
-        let gap = (lineWidth + 1.25) / radius * 180 / .pi
-        func arc(from start: CGFloat, sweep: CGFloat, _ alpha: CGFloat) {
-            let path = NSBezierPath()
-            let trimmed = sweep >= 360 ? 360 : max(0, sweep - gap)
-            let from = 90 - start - (sweep >= 360 ? 0 : gap / 2)
-            path.appendArc(withCenter: center, radius: radius, startAngle: from, endAngle: from - trimmed, clockwise: true)
-            path.lineWidth = lineWidth
-            path.lineCapStyle = .round
-            NSColor.labelColor.withAlphaComponent(alpha).setStroke()
-            path.stroke()
+    private static func drawBar(x: CGFloat, lines: LineDelta) {
+        let y: CGFloat = 3.5
+        let thickness: CGFloat = 3
+        let center = x + barWidth / 2
+        func fill(_ rect: NSRect, _ color: NSColor) {
+            color.setFill()
+            NSBezierPath(roundedRect: rect, xRadius: thickness / 2, yRadius: thickness / 2).fill()
         }
-        if added > 0 { arc(from: 0, sweep: added, 0.6) }
-        if added < 360 { arc(from: added, sweep: 360 - added, 0.15) }
+        fill(NSRect(x: x, y: y, width: barWidth, height: thickness), NSColor.labelColor.withAlphaComponent(0.15))
+        let (removedLength, addedLength) = halfLengths(lines, half: barWidth / 2)
+        if removedLength > 0 { fill(NSRect(x: center - removedLength, y: y, width: removedLength, height: thickness), removedColor) }
+        if addedLength > 0 { fill(NSRect(x: center, y: y, width: addedLength, height: thickness), addedColor) }
+        NSColor.labelColor.setFill()
+        NSRect(x: center - 0.5, y: y - 2, width: 1, height: thickness + 4).fill()
+    }
+
+    /// The larger count sets the size on a log scale that fills its half at 10,000 lines, so a small
+    /// diff reads small and a big one reads big. The smaller count is then exactly proportional to
+    /// it, so the two sides compare honestly. Any nonzero count gets at least a 2pt sliver.
+    nonisolated static func halfLengths(_ lines: LineDelta, half: CGFloat) -> (removed: CGFloat, added: CGFloat) {
+        let larger = max(lines.added, lines.removed)
+        guard larger > 0 else { return (0, 0) }
+        let longest = half * min(1, log10(CGFloat(larger) + 1) / 4)
+        func length(_ count: Int) -> CGFloat {
+            count == 0 ? 0 : max(2, longest * CGFloat(count) / CGFloat(larger))
+        }
+        return (length(lines.removed), length(lines.added))
+    }
+
+    private static func summaryLine(repos: Int, files: Int) -> NSAttributedString {
+        let line = NSMutableAttributedString()
+        for (text, isNumber) in [("\(repos)", true), (repos == 1 ? " repo · " : " repos · ", false),
+                                 ("\(files)", true), (files == 1 ? " file" : " files", false)] {
+            line.append(NSAttributedString(string: text, attributes: [
+                .font: isNumber ? numberFont : wordFont,
+                .foregroundColor: isNumber ? NSColor.labelColor : NSColor.labelColor.withAlphaComponent(0.65),
+            ]))
+        }
+        return line
+    }
+
+    /// `999`, `1.2k`, `12.3k`, `1.2M`: one decimal, dropped when it's zero.
+    nonisolated static func compact(_ count: Int) -> String {
+        for (divisor, suffix) in [(1_000_000.0, "M"), (1000.0, "k")] where Double(count) >= divisor {
+            let rounded = (Double(count) / divisor * 10).rounded() / 10
+            return (rounded == rounded.rounded() ? String(Int(rounded)) : String(rounded)) + suffix
+        }
+        return "\(count)"
     }
 
     private static func plural(_ count: Int, _ word: String) -> String {
         "\(count) \(word)\(count == 1 ? "" : "s")"
     }
 
-    private static func textWidth(_ text: String, _ font: NSFont) -> CGFloat {
-        (text as NSString).size(withAttributes: [.font: font]).width
+    private static func textWidth(_ text: String) -> CGFloat {
+        (text as NSString).size(withAttributes: [.font: lineFont]).width
     }
 
-    private static func drawText(_ text: String, _ font: NSFont, _ color: NSColor, _ x: CGFloat, _ y: CGFloat) {
-        (text as NSString).draw(at: CGPoint(x: x, y: y), withAttributes: [.font: font, .foregroundColor: color])
+    private static func draw(_ text: String, _ color: NSColor, at x: CGFloat) {
+        (text as NSString).draw(at: CGPoint(x: x, y: 0.5), withAttributes: [.font: lineFont, .foregroundColor: color])
     }
 }
