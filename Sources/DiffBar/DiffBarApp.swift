@@ -41,38 +41,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private func renderStatusItem() {
         withObservationTracking {
             let count = store.changedRepoCount
-            let symbol = store.lastScan == nil ? "ellipsis.circle"
-                : store.failedCount > 0 ? "exclamationmark.triangle"
-                : count == 0 ? "checkmark.circle" : "arrow.triangle.branch"
-            let image = NSImage(systemSymbolName: symbol, accessibilityDescription: "DiffBar")!
-            statusItem.button?.image = count > 0 ? Self.badged(image, repos: count, files: store.changedFileCount) : image
+            guard store.lastScan != nil, count > 0 else {
+                let symbol = store.lastScan == nil ? "ellipsis.circle"
+                    : store.failedCount > 0 ? "exclamationmark.triangle" : "checkmark.circle"
+                statusItem.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "DiffBar")
+                return
+            }
+            statusItem.button?.image = StatusImage.summary(
+                lines: store.lineTotals, repos: count, files: store.changedFileCount, failed: store.failedCount > 0
+            )
         } onChange: {
             Task { @MainActor [weak self] in self?.renderStatusItem() }
         }
-    }
-
-    /// Stacks the repo count over the file count beside the icon, each taking half the bar's height.
-    /// Drawn into the image itself because a button title always sits about 4pt away from its image.
-    private static func badged(_ symbol: NSImage, repos: Int, files: Int) -> NSImage {
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .medium),
-            .foregroundColor: NSColor.black,
-        ]
-        let top = NSAttributedString(string: "\(repos)", attributes: attributes)
-        let bottom = NSAttributedString(string: "\(files)", attributes: attributes)
-        let gap: CGFloat = 1
-        let height = max(symbol.size.height, NSStatusBar.system.thickness - 2)
-        let width = symbol.size.width + gap + max(top.size().width, bottom.size().width)
-        let image = NSImage(size: NSSize(width: width, height: height), flipped: false) { _ in
-            symbol.draw(in: NSRect(x: 0, y: (height - symbol.size.height) / 2, width: symbol.size.width, height: symbol.size.height))
-            let x = symbol.size.width + gap
-            top.draw(at: NSPoint(x: x, y: height / 2 + (height / 2 - top.size().height) / 2))
-            bottom.draw(at: NSPoint(x: x, y: (height / 2 - bottom.size().height) / 2))
-            return true
-        }
-        image.isTemplate = true
-        image.accessibilityDescription = "DiffBar, \(repos) repos and \(files) files changed"
-        return image
     }
 
     @objc private func statusItemClicked() {
@@ -419,5 +399,77 @@ struct Footer: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
+    }
+}
+
+/// Matches Codex Bar's menu bar style: a fixed 22pt height, solid values over faded labels, and
+/// the same two fill strengths. Two lines instead of three leave room for larger text.
+@MainActor
+enum StatusImage {
+    private static let height: CGFloat = 22
+    private static let ring: CGFloat = 15
+    private static let gap: CGFloat = 4
+    private static let valueFont = NSFont.systemFont(ofSize: 9, weight: .medium)
+    private static let labelFont = NSFont.systemFont(ofSize: 9, weight: .semibold)
+
+    /// A ring split into added and removed lines, beside "N repos" over "N files". Drawn on demand,
+    /// so label colors follow the menu bar's current appearance.
+    static func summary(lines: LineDelta, repos: Int, files: Int, failed: Bool) -> NSImage {
+        let top = plural(repos, "repo")
+        let bottom = plural(files, "file")
+        let width = ceil(ring + gap + max(textWidth(top, valueFont), textWidth(bottom, labelFont)))
+        let image = NSImage(size: NSSize(width: width, height: height), flipped: false) { _ in
+            let box = NSRect(x: 0, y: (height - ring) / 2, width: ring, height: ring)
+            if failed {
+                NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: nil)?
+                    .withSymbolConfiguration(.init(paletteColors: [.systemYellow]))?
+                    .draw(in: box)
+            } else {
+                drawRing(in: box.insetBy(dx: 1.5, dy: 1.5), lines: lines)
+            }
+            let label = NSColor.labelColor
+            drawText(top, valueFont, label, ring + gap, 10.5)
+            drawText(bottom, labelFont, label.withAlphaComponent(0.65), ring + gap, 0.5)
+            return true
+        }
+        image.accessibilityDescription = "DiffBar, \(top) and \(bottom) changed, "
+            + "\(lines.added) lines added and \(lines.removed) removed"
+        return image
+    }
+
+    /// Clockwise from twelve o'clock: the added share at 0.6, then the removed share at 0.15, with a
+    /// gap at each join. With nothing removed (or no line counts) it's one unbroken ring.
+    private static func drawRing(in rect: NSRect, lines: LineDelta) {
+        let center = NSPoint(x: rect.midX, y: rect.midY)
+        let radius = rect.width / 2
+        let lineWidth: CGFloat = 3
+        let total = lines.added + lines.removed
+        let added = total == 0 ? 360 : 360 * CGFloat(lines.added) / CGFloat(total)
+        // Round caps reach past each end, so the gap is a cap's width plus the visible space between.
+        let gap = (lineWidth + 1.25) / radius * 180 / .pi
+        func arc(from start: CGFloat, sweep: CGFloat, _ alpha: CGFloat) {
+            let path = NSBezierPath()
+            let trimmed = sweep >= 360 ? 360 : max(0, sweep - gap)
+            let from = 90 - start - (sweep >= 360 ? 0 : gap / 2)
+            path.appendArc(withCenter: center, radius: radius, startAngle: from, endAngle: from - trimmed, clockwise: true)
+            path.lineWidth = lineWidth
+            path.lineCapStyle = .round
+            NSColor.labelColor.withAlphaComponent(alpha).setStroke()
+            path.stroke()
+        }
+        if added > 0 { arc(from: 0, sweep: added, 0.6) }
+        if added < 360 { arc(from: added, sweep: 360 - added, 0.15) }
+    }
+
+    private static func plural(_ count: Int, _ word: String) -> String {
+        "\(count) \(word)\(count == 1 ? "" : "s")"
+    }
+
+    private static func textWidth(_ text: String, _ font: NSFont) -> CGFloat {
+        (text as NSString).size(withAttributes: [.font: font]).width
+    }
+
+    private static func drawText(_ text: String, _ font: NSFont, _ color: NSColor, _ x: CGFloat, _ y: CGFloat) {
+        (text as NSString).draw(at: CGPoint(x: x, y: y), withAttributes: [.font: font, .foregroundColor: color])
     }
 }
