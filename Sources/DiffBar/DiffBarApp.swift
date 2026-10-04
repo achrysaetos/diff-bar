@@ -45,7 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 return
             }
             statusItem.button?.image = StatusImage.summary(
-                lines: store.lineTotals, repos: count, files: store.changedFileCount
+                lines: store.lineTotals, repos: count, files: store.changedFileCount, commits: store.unpushedCommitCount
             )
         } onChange: {
             Task { @MainActor [weak self] in self?.renderStatusItem() }
@@ -405,28 +405,35 @@ struct Footer: View {
     }
 }
 
-/// "N repos · N files" over a diverging bar of removed (left) and added (right) lines, with the
-/// counts at either end. Matches Codex Bar's fixed 22pt height and its solid values over faded
-/// labels. Drawn on demand, so label colors follow the menu bar's current appearance.
+/// Repo, file and unpushed-commit counts, each behind a small icon, over a diverging bar of removed
+/// (left) and added (right) lines with the counts at either end. Matches Codex Bar's fixed 22pt
+/// height and its solid values over faded labels. Drawn on demand, so label colors follow the menu
+/// bar's current appearance.
 @MainActor
 enum StatusImage {
     private static let height: CGFloat = 22
     private static let barWidth: CGFloat = 36
-    private static let numberFont = NSFont.systemFont(ofSize: 9, weight: .semibold)
-    private static let wordFont = NSFont.systemFont(ofSize: 9)
+    private static let numberFont = NSFont.monospacedDigitSystemFont(ofSize: 9, weight: .semibold)
+    private static let iconSize: CGFloat = 7.5
     private static let lineFont = NSFont.monospacedDigitSystemFont(ofSize: 8, weight: .medium)
     private static let removedColor = NSColor(srgbRed: 0.80, green: 0.47, blue: 0.38, alpha: 0.85)
     private static let addedColor = NSColor(srgbRed: 0.58, green: 0.69, blue: 0.45, alpha: 0.85)
 
-    static func summary(lines: LineDelta, repos: Int, files: Int) -> NSImage {
+    /// The commit pair only appears while something is waiting to be pushed.
+    static func summary(lines: LineDelta, repos: Int, files: Int, commits: Int) -> NSImage {
         let removed = "−" + compact(lines.removed)
         let added = "+" + compact(lines.added)
-        let topWidth = summaryLine(repos: repos, files: files).size().width
+        let counts = [("folder", repos), ("doc", files)] + (commits > 0 ? [("arrow.up", commits)] : [])
+        let topWidth = counts.map { pairWidth(icon: $0.0, count: $0.1) }.reduce(0, +) + 6 * CGFloat(counts.count - 1)
         let bottomWidth = textWidth(removed) + 3 + barWidth + 3 + textWidth(added)
         let width = ceil(max(topWidth, bottomWidth))
         let image = NSImage(size: NSSize(width: width, height: height), flipped: false) { _ in
-            summaryLine(repos: repos, files: files).draw(at: NSPoint(x: (width - topWidth) / 2, y: 11))
-            var x = (width - bottomWidth) / 2
+            var x = (width - topWidth) / 2
+            for (icon, count) in counts {
+                drawPair(icon: icon, count: count, at: x)
+                x += pairWidth(icon: icon, count: count) + 6
+            }
+            x = (width - bottomWidth) / 2
             draw(removed, removedColor, at: x)
             x += textWidth(removed) + 3
             drawBar(x: x, lines: lines)
@@ -434,7 +441,7 @@ enum StatusImage {
             return true
         }
         image.accessibilityDescription = "DiffBar, \(plural(repos, "repo")) and \(plural(files, "file")) changed, "
-            + "\(lines.added) lines added and \(lines.removed) removed"
+            + "\(lines.added) lines added and \(lines.removed) removed, \(plural(commits, "commit")) to push"
         return image
     }
 
@@ -467,16 +474,27 @@ enum StatusImage {
         return (length(lines.removed), length(lines.added))
     }
 
-    private static func summaryLine(repos: Int, files: Int) -> NSAttributedString {
-        let line = NSMutableAttributedString()
-        for (text, isNumber) in [("\(repos)", true), (repos == 1 ? " repo · " : " repos · ", false),
-                                 ("\(files)", true), (files == 1 ? " file" : " files", false)] {
-            line.append(NSAttributedString(string: text, attributes: [
-                .font: isNumber ? numberFont : wordFont,
-                .foregroundColor: isNumber ? NSColor.labelColor : NSColor.labelColor.withAlphaComponent(0.65),
-            ]))
-        }
-        return line
+    private static func symbol(_ name: String, color: NSColor) -> NSImage? {
+        let configuration = NSImage.SymbolConfiguration(pointSize: iconSize, weight: .semibold)
+            .applying(.init(paletteColors: [color]))
+        return NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(configuration)
+    }
+
+    private static func pairWidth(icon: String, count: Int) -> CGFloat {
+        (symbol(icon, color: .labelColor)?.size.width ?? 0) + 1.5
+            + ("\(count)" as NSString).size(withAttributes: [.font: numberFont]).width
+    }
+
+    /// The icon is centered on the number's cap height so the two read as one unit.
+    private static func drawPair(icon: String, count: Int, at x: CGFloat) {
+        let textY: CGFloat = 11
+        guard let image = symbol(icon, color: NSColor.labelColor.withAlphaComponent(0.65)) else { return }
+        let capMiddle = textY - numberFont.descender + numberFont.capHeight / 2
+        image.draw(in: NSRect(x: x, y: capMiddle - image.size.height / 2, width: image.size.width, height: image.size.height))
+        ("\(count)" as NSString).draw(
+            at: NSPoint(x: x + image.size.width + 1.5, y: textY),
+            withAttributes: [.font: numberFont, .foregroundColor: NSColor.labelColor]
+        )
     }
 
     /// `999`, `1.2k`, `12.3k`, `1.2M`: one decimal, dropped when it's zero.

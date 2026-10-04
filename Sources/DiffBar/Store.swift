@@ -33,6 +33,11 @@ final class Store {
     }
     var changedRepoCount: Int { reposByURL.values.count(where: \.hasWork) }
     var changedFileCount: Int { reposByURL.values.reduce(0) { $0 + $1.files.count } }
+    var unpushedCommitCount: Int {
+        reposByURL.values.reduce(0) { total, repo in
+            if case .ok(let branch, _) = repo.status { total + branch.ahead } else { total }
+        }
+    }
     var lineTotals: LineDelta {
         let lines = reposByURL.values.flatMap(\.files).compactMap(\.lines)
         return LineDelta(added: lines.reduce(0) { $0 + $1.added }, removed: lines.reduce(0) { $0 + $1.removed })
