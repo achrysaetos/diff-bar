@@ -419,11 +419,10 @@ enum StatusImage {
     private static let removedColor = NSColor(srgbRed: 0.80, green: 0.47, blue: 0.38, alpha: 0.85)
     private static let addedColor = NSColor(srgbRed: 0.58, green: 0.69, blue: 0.45, alpha: 0.85)
 
-    /// The commit pair only appears while something is waiting to be pushed.
     static func summary(lines: LineDelta, repos: Int, files: Int, commits: Int) -> NSImage {
         let removed = "−" + compact(lines.removed)
         let added = "+" + compact(lines.added)
-        let counts = [("folder", repos), ("doc", files)] + (commits > 0 ? [("arrow.up", commits)] : [])
+        let counts = [("folder", repos), ("doc", files), ("arrow.up", commits)]
         let topWidth = counts.map { pairWidth(icon: $0.0, count: $0.1) }.reduce(0, +) + 6 * CGFloat(counts.count - 1)
         let bottomWidth = textWidth(removed) + 3 + barWidth + 3 + textWidth(added)
         let width = ceil(max(topWidth, bottomWidth))
