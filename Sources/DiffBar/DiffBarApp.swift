@@ -192,7 +192,7 @@ struct RepoSection: View {
 
     private var header: some View {
         Button {
-            openInCursor([repo.url])
+            openInZed([repo.url])
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: "folder.fill").foregroundStyle(.secondary)
@@ -238,16 +238,16 @@ struct RepoSection: View {
     }
 }
 
-/// Passing the repo folder alongside a file makes Cursor open the file in that repo's window
-/// rather than a loose editor. Falls back to the default app when Cursor isn't installed.
+/// Passing the repo folder alongside a file makes Zed open the file in that repo's window
+/// rather than a loose editor. Falls back to the default app when Zed isn't installed.
 @MainActor
-func openInCursor(_ urls: [URL]) {
+func openInZed(_ urls: [URL]) {
     let workspace = NSWorkspace.shared
-    guard let cursor = workspace.urlForApplication(withBundleIdentifier: "com.todesktop.230313mzl4w4u92") else {
+    guard let zed = workspace.urlForApplication(withBundleIdentifier: "dev.zed.Zed") else {
         urls.last.map { _ = workspace.open($0) }
         return
     }
-    workspace.open(urls, withApplicationAt: cursor, configuration: NSWorkspace.OpenConfiguration())
+    workspace.open(urls, withApplicationAt: zed, configuration: NSWorkspace.OpenConfiguration())
 }
 
 struct FileRow: View {
@@ -257,7 +257,7 @@ struct FileRow: View {
     var body: some View {
         let url = repoURL.appending(path: file.path)
         Button {
-            openInCursor([repoURL, url])
+            openInZed([repoURL, url])
         } label: {
             HStack(spacing: 8) {
                 StatusBadge(file: file)
